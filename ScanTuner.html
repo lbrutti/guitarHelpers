@@ -1,0 +1,285 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scan Tuner</title>
+<meta name="claude:search" content="A browser tool for fixing scanned PDFs. Open a PDF, adjust brightness, contrast, gamma and black/white levels with a live before/after preview, then export a new PDF. Everything runs locally in the browser; similar to a scanner's levels or a document cleanup utility.">
+<style>
+/* VOICE: quiet darkroom tool, precise, no decoration
+   IDEA: a lightbox — the page sits lit in the middle, the controls are the enlarger's dials
+   PICTURE: the scanned page itself, large, with a hold-to-compare
+   COLOUR+TYPE: graphite ground, paper-white page, one cobalt accent; Inter + Space Grotesk numbers
+   LAYOUT: controls column left, page fills the rest; stacks under 760px */
+:root{color-scheme:light dark;--bg:light-dark(#eceef2,#14161b);--panel:light-dark(#ffffff,#1d2027);--line:light-dark(#d6d9e0,#2c3039);--ink:light-dark(#14161b,#e9ebf0);--mut:light-dark(#5b6170,#9298a6);--acc:#1f4fe0;--stage:light-dark(#d9dce3,#0d0f13)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 Inter,system-ui,sans-serif;overflow-x:clip;height:100vh;display:flex;flex-direction:column}
+button,select,input{font:inherit;color:inherit}
+.num{font-family:"Space Grotesk",ui-monospace,monospace;font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+<link rel="preconnect" href="https://fonts.gstatic.com"><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Space+Grotesk:wght@500&display=swap" rel="stylesheet">
+</head>
+<body>
+<style>
+header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font:600 18px/1.1 "Space Grotesk",sans-serif;margin:0 auto 0 0}
+.btn{min-height:40px;padding:0 14px;border-radius:8px;border:1px solid var(--line);background:var(--panel);cursor:pointer}
+.btn:hover:not(:disabled){border-color:var(--acc)}
+.btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+.btn:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#fname{color:var(--mut);font-size:13px;max-width:30ch;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+</style>
+<header>
+  <h1>Scan Tuner</h1>
+  <span id="fname">No file open</span>
+  <label class="btn" style="display:inline-flex;align-items:center">Open PDF<input id="file" type="file" accept="application/pdf,.pdf" hidden></label>
+  <button id="export" class="btn pri" disabled>Export PDF</button>
+</header>
+
+<style>
+main{flex:1;display:grid;grid-template-columns:300px minmax(0,1fr);min-height:0}
+aside{background:var(--panel);border-right:1px solid var(--line);padding:16px;overflow-y:auto;display:flex;flex-direction:column;gap:18px}
+.grp h2{font-size:13px;font-weight:600;color:var(--mut);margin:0 0 8px}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 8px;margin-bottom:10px}
+.row label{font-size:14px}.row output{font-size:13px;color:var(--mut)}
+.row input[type=range]{grid-column:1/-1;width:100%;accent-color:var(--acc);height:28px}
+.presets{display:flex;flex-wrap:wrap;gap:6px}.presets .btn{min-height:34px;font-size:13px;padding:0 10px}
+.chk{display:flex;align-items:center;gap:8px;min-height:32px}
+.chk input{width:18px;height:18px;accent-color:var(--acc)}
+select{width:100%;min-height:38px;border-radius:8px;border:1px solid var(--line);background:var(--panel);padding:0 8px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:8px}.two label{font-size:13px;color:var(--mut)}
+.stage{position:relative;background:var(--stage);display:flex;flex-direction:column;min-height:0}
+.view{flex:1;overflow:auto;display:grid;place-items:center;padding:20px}
+#cv{max-width:100%;height:auto;background:#fff;box-shadow:0 2px 18px rgba(0,0,0,.25);display:none}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:48px 28px;text-align:center;color:var(--mut);max-width:440px}
+.drop strong{display:block;color:var(--ink);font-size:20px;margin-bottom:6px}
+.stage.over .drop{border-color:var(--acc);color:var(--ink)}
+.bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 16px;border-top:1px solid var(--line);background:var(--panel)}
+.bar .sp{margin-left:auto}
+#tag{position:absolute;top:28px;left:50%;transform:translateX(-50%);background:#000c;color:#fff;font-size:12px;padding:3px 10px;border-radius:99px;display:none}
+.prog{position:absolute;inset:auto 0 56px 0;margin:auto;width:min(420px,86%);background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:none}
+.prog div{height:6px;background:var(--line);border-radius:3px;margin-top:8px;overflow:hidden}.prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .2s}
+#msg{font-size:13px;color:var(--mut)}
+@media(max-width:760px){body{height:auto}main{grid-template-columns:1fr}aside{border-right:0;border-bottom:1px solid var(--line);order:2}.stage{min-height:60vh;order:1}}
+</style>
+<main>
+  <aside id="side">
+    <div class="grp"><h2>Presets</h2>
+      <div class="presets" id="presets"></div>
+    </div>
+    <div class="grp"><h2>Adjust</h2><div id="sliders"></div>
+      <label class="chk"><input type="checkbox" id="gray"> Grayscale</label>
+    </div>
+    <div class="grp"><h2>Export</h2>
+      <div class="two">
+        <div><label for="dpi">Resolution</label><select id="dpi"><option>100</option><option selected>150</option><option>200</option><option>300</option></select></div>
+        <div><label for="q">JPEG quality</label><select id="q"><option value="0.6">Low</option><option value="0.8" selected>Medium</option><option value="0.92">High</option></select></div>
+      </div>
+      <p id="msg">Settings apply to every page. Files never leave your browser.</p>
+    </div>
+  </aside>
+  <section class="stage" id="stage">
+    <div class="view" id="view">
+      <div class="drop" id="drop"><strong>Drop a scanned PDF here</strong>or use “Open PDF”. Then tune brightness and contrast and export a cleaned copy.</div>
+      <canvas id="cv"></canvas>
+    </div>
+    <span id="tag">Original</span>
+    <div class="prog" id="prog"><span id="ptxt">Exporting…</span><div><i id="pbar"></i></div><button id="cancel" class="btn" style="margin-top:10px;min-height:32px">Cancel</button></div>
+    <div class="bar">
+      <button class="btn" id="prev" disabled aria-label="Previous page">◀</button>
+      <span class="num" id="pg">– / –</span>
+      <button class="btn" id="next" disabled aria-label="Next page">▶</button>
+      <button class="btn sp" id="cmp" disabled>Hold to compare</button>
+      <button class="btn" id="reset">Reset</button>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+{
+const $=id=>document.getElementById(id);
+const SL=[
+  {k:'brightness',l:'Brightness',min:-100,max:100,d:0},
+  {k:'contrast',l:'Contrast',min:-100,max:100,d:0},
+  {k:'gamma',l:'Gamma (midtones)',min:20,max:300,d:100,f:v=>(v/100).toFixed(2)},
+  {k:'black',l:'Black point',min:0,max:200,d:0},
+  {k:'white',l:'White point',min:55,max:255,d:255},
+];
+const PRE={
+  'Original':{brightness:0,contrast:0,gamma:100,black:0,white:255,gray:false},
+  'Darken faded text':{brightness:-5,contrast:25,gamma:70,black:40,white:255,gray:false},
+  'Clean grey paper':{brightness:5,contrast:15,gamma:100,black:10,white:200,gray:false},
+  'Crisp B/W text':{brightness:0,contrast:60,gamma:80,black:60,white:190,gray:true},
+};
+let S={...PRE.Original};
+try{Object.assign(S,JSON.parse(localStorage.getItem('scanTuner')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('scanTuner',JSON.stringify(S))}catch(e){}};
+
+$('sliders').innerHTML=SL.map(s=>`<div class="row"><label for="s_${s.k}">${s.l}</label><output class="num" id="o_${s.k}"></output><input type="range" id="s_${s.k}" min="${s.min}" max="${s.max}" step="1"></div>`).join('');
+$('presets').innerHTML=Object.keys(PRE).map(n=>`<button class="btn" data-p="${n}">${n}</button>`).join('');
+
+function syncUI(){
+  for(const s of SL){$('s_'+s.k).value=S[s.k];$('o_'+s.k).textContent=s.f?s.f(S[s.k]):(S[s.k]>0&&s.min<0?'+':'')+S[s.k];}
+  $('gray').checked=!!S.gray;
+}
+
+/* 256-entry lookup table: levels -> gamma -> contrast -> brightness */
+function lut(){
+  const t=new Uint8ClampedArray(256),bp=S.black/255,wp=Math.max(S.white/255,bp+1/255);
+  const g=S.gamma/100,c=S.contrast/100,cf=c>=0?1+c*3:1+c,b=S.brightness/200;
+  for(let v=0;v<256;v++){
+    let x=(v/255-bp)/(wp-bp);x=Math.min(1,Math.max(0,x));
+    x=Math.pow(x,1/g);x=(x-.5)*cf+.5+b;
+    t[v]=Math.round(x*255);
+  }
+  return t;
+}
+function applyTo(src,dst,t,gray){
+  const a=src.data,o=dst.data;
+  for(let i=0;i<a.length;i+=4){
+    if(gray){const y=t[(a[i]*77+a[i+1]*150+a[i+2]*29)>>8];o[i]=o[i+1]=o[i+2]=y;}
+    else{o[i]=t[a[i]];o[i+1]=t[a[i+1]];o[i+2]=t[a[i+2]];}
+    o[i+3]=255;
+  }
+}
+
+pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+let doc=null,name='',page=1,orig=null,out=null,task=null,tok=0,busy=false,frame=0,showOrig=false;
+const cv=$('cv'),ctx=cv.getContext('2d',{willReadFrequently:true});
+
+async function renderPage(p,scale,canvas){
+  const pg=await doc.getPage(p),vp=pg.getViewport({scale});
+  canvas.width=Math.round(vp.width);canvas.height=Math.round(vp.height);
+  const c=canvas.getContext('2d',{willReadFrequently:true});
+  c.fillStyle='#fff';c.fillRect(0,0,canvas.width,canvas.height);
+  const t=pg.render({canvasContext:c,viewport:vp});
+  return {t,pg,vp,c};
+}
+async function preview(){
+  if(!doc)return;
+  const my=++tok;
+  if(task){try{task.cancel()}catch(e){}task=null}
+  const off=document.createElement('canvas');
+  try{
+    const pg=await doc.getPage(page);
+    if(my!==tok)return;
+    const base=pg.getViewport({scale:1});
+    const want=Math.min(1800,($('view').clientWidth-40)*(devicePixelRatio||1));
+    const r=await renderPage(page,Math.max(.5,want/base.width),off);
+    if(my!==tok)return;
+    task=r.t;await r.t.promise;task=null;
+    if(my!==tok)return;
+    orig=r.c.getImageData(0,0,off.width,off.height);
+    cv.width=off.width;cv.height=off.height;
+    out=ctx.createImageData(off.width,off.height);
+    cv.style.display='block';$('drop').style.display='none';
+    draw();
+  }catch(e){if(e&&e.name==='RenderingCancelledException')return;if(my===tok)msg('Could not render page: '+e.message)}
+}
+function draw(){
+  if(!orig)return;
+  if(showOrig){ctx.putImageData(orig,0,0);return}
+  applyTo(orig,out,lut(),S.gray);ctx.putImageData(out,0,0);
+}
+const schedule=()=>{cancelAnimationFrame(frame);frame=requestAnimationFrame(draw)};
+function nav(){
+  $('pg').textContent=doc?`${page} / ${doc.numPages}`:'– / –';
+  $('prev').disabled=busy||!doc||page<=1;$('next').disabled=busy||!doc||page>=doc.numPages;
+  $('export').disabled=busy||!doc;$('cmp').disabled=!doc;
+}
+function msg(t){$('msg').textContent=t}
+
+async function open(f){
+  if(!f||busy)return;
+  if(!/\.pdf$/i.test(f.name)&&f.type!=='application/pdf'){msg('That is not a PDF.');return}
+  tok++;
+  try{
+    const d=await pdfjsLib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+    if(doc)doc.destroy();
+    doc=d;name=f.name.replace(/\.pdf$/i,'');page=1;orig=null;
+    $('fname').textContent=f.name;msg(`${doc.numPages} page${doc.numPages>1?'s':''} loaded. Settings apply to every page.`);
+    nav();preview();
+  }catch(e){msg('Could not open this PDF: '+e.message)}
+}
+
+/* Minimal PDF writer: one JPEG image per page, page size kept from the original */
+function buildPdf(pages){
+  const enc=new TextEncoder(),parts=[],offs=[];let pos=0;
+  const push=x=>{if(typeof x==='string')x=enc.encode(x);parts.push(x);pos+=x.length};
+  const n=2+pages.length*3;
+  push('%PDF-1.4\n%âãÏÓ\n');
+  offs[1]=pos;push('1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n');
+  offs[2]=pos;push(`2 0 obj\n<< /Type /Pages /Count ${pages.length} /Kids [${pages.map((_,i)=>`${3+i*3} 0 R`).join(' ')}] >>\nendobj\n`);
+  pages.forEach((p,i)=>{
+    const id=3+i*3,w=p.pw.toFixed(2),h=p.ph.toFixed(2),cs=`q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q`;
+    offs[id]=pos;push(`${id} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Resources << /XObject << /Im0 ${id+2} 0 R >> >> /Contents ${id+1} 0 R >>\nendobj\n`);
+    offs[id+1]=pos;push(`${id+1} 0 obj\n<< /Length ${cs.length} >>\nstream\n${cs}\nendstream\nendobj\n`);
+    offs[id+2]=pos;push(`${id+2} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.w} /Height ${p.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${p.jpg.length} >>\nstream\n`);
+    push(p.jpg);push('\nendstream\nendobj\n');
+  });
+  const x=pos;
+  push(`xref\n0 ${n+1}\n0000000000 65535 f \n`+offs.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join(''));
+  push(`trailer\n<< /Size ${n+1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`);
+  return new Blob(parts,{type:'application/pdf'});
+}
+
+let cancelled=false;
+async function exportPdf(){
+  if(!doc||busy)return;
+  busy=true;cancelled=false;nav();$('prog').style.display='block';
+  const snap={...S},dpi=+$('dpi').value,q=+$('q').value,t=lut(),gray=S.gray,pages=[],c=document.createElement('canvas');
+  try{
+    for(let i=1;i<=doc.numPages;i++){
+      if(cancelled)throw new Error('cancel');
+      $('ptxt').textContent=`Processing page ${i} of ${doc.numPages}…`;$('pbar').style.width=((i-1)/doc.numPages*100)+'%';
+      const r=await renderPage(i,dpi/72,c);await r.t.promise;
+      const id=r.c.getImageData(0,0,c.width,c.height);applyTo(id,id,t,gray);r.c.putImageData(id,0,0);
+      const b=await new Promise((ok,ko)=>c.toBlob(x=>x?ok(x):ko(new Error('JPEG encode failed')),'image/jpeg',q));
+      const pv=r.pg.getViewport({scale:1});
+      pages.push({w:c.width,h:c.height,pw:pv.width,ph:pv.height,jpg:new Uint8Array(await b.arrayBuffer())});
+      r.pg.cleanup();
+    }
+    $('pbar').style.width='100%';$('ptxt').textContent='Saving…';
+    const blob=buildPdf(pages),tagS=`b${snap.brightness}_c${snap.contrast}_g${(snap.gamma/100).toFixed(2)}_bp${snap.black}_wp${snap.white}${gray?'_gray':''}_${dpi}dpi`,fn=`${name||'scan'}_${tagS}.pdf`,mb=(blob.size/1048576).toFixed(1);
+    const dl=window.claude?await window.claude.use('downloads').catch(()=>null):null;
+    if(dl){
+      try{await dl.save({filename:fn,data:blob});msg(`Saved ${fn} (${mb} MB).`)}
+      catch(e){msg(e&&e.code==='declined'?'Save cancelled.':'Could not save: '+(e&&e.message||e))}
+    }else{
+      const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=fn;document.body.appendChild(a);a.click();
+      setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove()},4000);msg(`Exported ${fn} (${mb} MB).`);
+    }
+  }catch(e){msg(e.message==='cancel'?'Export cancelled.':'Export failed: '+e.message)}
+  finally{busy=false;$('prog').style.display='none';nav()}
+}
+
+/* events */
+for(const s of SL)$('s_'+s.k).addEventListener('input',e=>{S[s.k]=+e.target.value;if(s.k==='black'&&S.black>=S.white)S.white=Math.min(255,S.black+1);if(s.k==='white'&&S.white<=S.black)S.black=Math.max(0,S.white-1);syncUI();save();schedule()});
+$('gray').addEventListener('change',e=>{S.gray=e.target.checked;save();schedule()});
+$('presets').addEventListener('click',e=>{const p=e.target.closest('[data-p]');if(!p)return;S={...PRE[p.dataset.p]};syncUI();save();schedule()});
+$('reset').addEventListener('click',()=>{S={...PRE.Original};syncUI();save();schedule()});
+$('file').addEventListener('change',e=>{open(e.target.files[0]);e.target.value=''});
+$('prev').addEventListener('click',()=>{if(page>1){page--;nav();preview()}});
+$('next').addEventListener('click',()=>{if(doc&&page<doc.numPages){page++;nav();preview()}});
+$('export').addEventListener('click',exportPdf);
+$('cancel').addEventListener('click',()=>{cancelled=true});
+const cmp=on=>{if(!orig)return;showOrig=on;$('tag').style.display=on?'block':'none';draw()};
+$('cmp').addEventListener('pointerdown',()=>cmp(true));
+for(const ev of['pointerup','pointerleave','pointercancel'])$('cmp').addEventListener(ev,()=>cmp(false));
+$('cmp').addEventListener('keydown',e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();cmp(true)}});
+$('cmp').addEventListener('keyup',()=>cmp(false));
+const st=$('stage');
+st.addEventListener('dragover',e=>{e.preventDefault();st.classList.add('over')});
+st.addEventListener('dragleave',()=>st.classList.remove('over'));
+st.addEventListener('drop',e=>{e.preventDefault();st.classList.remove('over');open(e.dataTransfer.files[0])});
+document.addEventListener('keydown',e=>{if(e.target.matches('input,select'))return;if(e.key==='ArrowLeft')$('prev').click();if(e.key==='ArrowRight')$('next').click()});
+let rt=0;new ResizeObserver(()=>{clearTimeout(rt);rt=setTimeout(()=>{if(doc&&!busy)preview()},250)}).observe($('view'));
+syncUI();nav();
+}
+</script>
+</body>
+</html>
